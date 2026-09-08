@@ -27,7 +27,7 @@ SPDX-License-Identifier: Apache-2.0
 
 - **Protocol:** WebSocket. URL: `ws://<orch-ip>:<orch-port>/`. No
   subpath, no auth, no TLS (NVIDIA-internal only).
-- **Codec:** msgpack-numpy via `vlm_orchestrator/codec.py`. Each frame
+- **Codec:** msgpack-numpy via `vlm_orchestrator/utils/codec.py`. Each frame
   is one msgpack-encoded dict; numpy arrays survive round-trip with
   `dtype` and `shape` preserved.
 - **Health check:** the server answers HTTP `GET /healthz` with

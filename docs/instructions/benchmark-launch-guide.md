@@ -565,7 +565,7 @@ with a multi-object compound goal tracked via `goal.json`.
 - **Bench data**: `~/RoboCerebra_Bench` (selectively downloaded from HF
   dataset `qiukingballball/RoboCerebraBench` — see install step 4 below)
 - **Venv**: `~/vlm-orchestrator/.robocerebra-venv`
-- **Suite registration**: `vlm_orchestrator/benchmarks/robocerebra.py` —
+- **Suite registration**: `vlm_orchestrator/aux_benchmarks/robocerebra.py` —
   registers a `robocerebra` benchmark with `libero.libero.benchmark` so
   the standard eval client works with `--task-suite-name robocerebra`.
 
@@ -816,7 +816,7 @@ etc.) using 2,500+ kitchen scenes and 3,200+ 3D objects.
 - **Status (infrastructure)**: Eval client at
   `examples/robocasa/robocasa_eval_client.py` is a working openpi
   websocket client (depth + GT-state forwarding, composite-config seed
-  handling); GT exporter at `vlm_orchestrator/benchmarks/robocasa_gt.py`
+  handling); GT exporter at `vlm_orchestrator/aux_benchmarks/robocasa_gt.py`
   is present. Routes through the same orchestrator proxy as LIBERO.
 
 ### Standalone eval (no orchestrator)

@@ -97,7 +97,7 @@ Available suite names: `libero_spatial`, `libero_object`, `libero_goal`, `libero
 Key flags:
 - `--task-suite-name <suite>`: which LIBERO suite to evaluate
 - `--num-trials-per-task N`: episodes per task (default: 50)
-- `--task-filter <prefix>`: only run tasks matching this prefix
+- `--task-filter <substring>`: only run tasks whose name contains this substring
 - `--max-tasks N`: subsample N random tasks (0=all)
 - `--enable-gt-state`: export ground-truth state for GT failure detector
 - `--enable-depth`: render and forward depth images for grasp tool recovery (**required** when using `grasp_first` or `vlm_grasp` recovery modes)

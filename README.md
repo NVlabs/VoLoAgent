@@ -118,14 +118,14 @@ Key `policies/volo/run.py` flags:
 Before launching an eval, check that all services are up:
 
 ```bash
-# Check VLA server
-curl -s http://localhost:8000/health 2>/dev/null || echo "VLA not running on 8000"
+# Check VLA server (the openpi websocket server serves /healthz)
+curl -fsS http://localhost:8000/healthz 2>/dev/null || echo "VLA not running on 8000"
 
-# Check orchestrator
-curl -s http://localhost:8001/health 2>/dev/null || echo "Orchestrator not running on 8001"
+# Check orchestrator (the openpi-ws frontend serves /healthz)
+curl -fsS http://localhost:8001/healthz 2>/dev/null || echo "Orchestrator not running on 8001"
 
 # Check grasp server (if needed)
-curl -s http://localhost:8003/health 2>/dev/null || echo "Grasp server not running on 8003"
+curl -fsS http://localhost:8003/health 2>/dev/null || echo "Grasp server not running on 8003"
 ```
 
 ## Strategies
@@ -136,7 +136,7 @@ The proxy supports multiple orchestration strategies, selected via `--mode`:
 |----------|-------------|
 | `subgoal` | VLM decomposes task into subgoals, feeds one at a time, VLM checks progress (**default**) |
 | `tool_chain` | VLM picks `grasp(target)` / `place(destination)` tool calls per subgoal; tool actions bypass the VLA |
-| `next_goal` | VLM predicts next step on-the-fly every N action chunks; no upfront decomposition |
+| `next_goal` | VLM predicts next step on-the-fly every N sim steps; no upfront decomposition |
 | `passthrough` | No-op baseline — forwards requests unmodified |
 
 Archived exploration modes (retained but no longer recommended):
@@ -151,7 +151,7 @@ Archived exploration modes (retained but no longer recommended):
 
 **How it works:**
 1. At episode start, the VLM immediately predicts the first step.
-2. Every `--check-interval` action chunks, the VLM is called again with updated scene image.
+2. Every `--check-interval` sim steps, the VLM is called again with updated scene image.
 3. The predicted instruction replaces the current VLA prompt and the action chunk is flushed so the policy re-infers with the new instruction.
 4. The current scene image is added to a rolling history (capped at `--next-goal-max-history` images).
 
@@ -177,10 +177,10 @@ vlm-orchestrator --vla-port 8000 --port 8001 --mode next_goal \
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--check-interval N` | 10 | Action chunks between VLM predictions |
+| `--check-interval N` | 80 | Sim steps between VLM predictions (step-based, so the cadence does not shift with the VLA's chunk length; pi05 chunk=8, so 80 steps is about 10 chunks) |
 | `--next-goal-template` | `v1_freeform` | Prompt template: `v1_freeform` (CoT free-text), `v1` (simpler), `v2`/`mcq` (MCQ, requires `--next-goal-task-type`) |
 | `--next-goal-task-type` | — | Closed-vocab task type for MCQ templates (`i3_closed_vocab`, `i4_closed_vocab`, `h8_closed_vocab`) |
-| `--next-goal-max-history` | 5 | Max checkpoint images kept in rolling history (0 = unlimited) |
+| `--next-goal-max-history` | 0 | Max checkpoint images kept in rolling history (0 = unlimited, the default) |
 
 **Output:**
 
@@ -228,16 +228,15 @@ The grasp server's `--enable-molmo` subprocess-launches `vlm_orchestrator/utils/
 | `--tool-chain-max-tools-per-subgoal` | 5 | Hard cap before forcing replan (avoids plan-thrashing) |
 | `--tool-chain-max-tools-per-episode` | 30 | Hard cap before aborting (bounds runtime / VLM cost) |
 
-**Local launch (all-in-one):** `scripts/run_tool_chain_molmo_local.sh` spins up VLA stub, grasp server (SAM2 + Molmo2 sidecar), orchestrator, and robolab eval in a single box. Per-service logs land in `$ORCH_LOG_DIR/_services/`.
+**Local launch (all-in-one):** `scripts/run_tool_chain_molmo_local.sh` spins up the grasp server (SAM2 + Molmo2 sidecar), orchestrator, and robolab eval in a single box — no policy server, since tool_chain uses the in-process `StubBackend`. Per-service logs land in `$ORCH_LOG_DIR/_services/`.
 
 **SAM3 + Molmo2 grasp server:** the SAM3-grasp + Molmo2-place tool_chain run uses the `Dockerfile.grasp-server-sam3-molmo2` image (prebuilt at `ghcr.io/chicychen/grasp-server-sam3-molmo2:latest`), which extends the base grasp-server image with SAM3 + accelerate + tensorflow-cpu + `transformers==4.57.1` + `huggingface-hub==0.34.4` (the last two pinned because Molmo2's `processing_molmo2.py` passes kwargs that transformers 5.x rejects).
 
 ```bash
-# Manual launch (3 terminals)
-# Terminal 1: VLA stub (tool_chain doesn't need a real policy)
-python vlm_orchestrator/utils/vla_stub_server.py --port 8000
-
-# Terminal 2: grasp server with SAM3 + Molmo2 sidecar
+# Manual launch (2 terminals) — tool_chain needs no policy server;
+# the orchestrator synthesizes the metadata handshake in-process
+# (vlm_orchestrator/protocols/stub.py).
+# Terminal 1: grasp server with SAM3 + Molmo2 sidecar
 conda activate graspgen
 python -m vlm_orchestrator.grasp.server \
     --gripper-config $HOME/graspgen/models/checkpoints/graspgen_franka_panda.yml \
@@ -247,10 +246,10 @@ python -m vlm_orchestrator.grasp.server \
     --molmo-port 8122 --molmo-quantize bf16 \
     --enable-curobo   # required for --motion-planner curobo (the default)
 
-# Terminal 3: orchestrator
+# Terminal 2: orchestrator
 export GRASP_SERVER_HOST=127.0.0.1 GRASP_SERVER_PORT=8003
 export MOLMO_BASE_URL=http://127.0.0.1:8122/v1 MOLMO_MODEL=allenai/Molmo2-8B
-vlm-orchestrator --vla-host 127.0.0.1 --vla-port 8000 --port 8001 \
+vlm-orchestrator --port 8001 \
     --mode tool_chain \
     --vlm-model YOUR_VLM_MODEL \
     --grasp-seg-mode sam3 --place-seg-mode molmo_point \
@@ -347,7 +346,7 @@ Add `--hitl --hitl-port 8002` to any subgoal mode. Opens a browser UI at `http:/
                           │                                                     │
                           │  proxy.py ─── strategy (passthrough/subgoal/etc.)  │
                           │                  │                                  │
-                          │    detection/gt_detector.py  ← obs["gt_state"]     │
+                          │  failure_handlers/gt_detector.py ← obs["gt_state"] │
                           │    grasp/tool.py → grasp/server.py (port 8003)     │
                           │    hitl.py → browser UI (port 8002)                │
                           │                                                     │
@@ -360,62 +359,95 @@ robolab (Isaac Sim) ──ws──▶  recv obs ──▶ strategy.process() ─
 
 ```
 vlm_orchestrator/
-├── cli.py                    # CLI entry point (all flags documented here)
-├── proxy.py                  # WebSocket proxy between robolab and VLA
-├── vlm.py                    # VLM backends (OpenAI-compatible)
-├── codec.py                  # msgpack-numpy protocol (openpi compatible)
+├── cli.py                    # CLI entry point (all flags + compatibility matrix)
+├── proxy.py                  # Proxy loop: frontend ↔ strategy ↔ backend, episodes
 ├── hitl.py                   # Human-in-the-loop browser UI
-├── image_edit.py             # Image editing (highlight, dim, compose)
-├── policy_prober.py          # Policy probing for TD computation
-├── bench.py                  # Benchmark task definitions
-├── video_annotator.py        # Annotated video writer
-├── lerobot_converter.py      # Convert trajectories to LeRobot v3 format
-├── trajectory_collector.py   # DAgger-style data collection
 │
-├── grasp/                    # Grasp-based recovery pipeline
-│   ├── tool.py               #   GraspToolExecutor (planned grasping)
-│   ├── client.py             #   HTTP client for grasp server
-│   ├── server.py             #   HTTP server for GPU grasp generation (separate env)
-│   ├── debug.py              #   Debug visualization
-│   ├── camera.py             #   Camera intrinsics/extrinsics utilities
-│   ├── ik.py                 #   Franka FK/IK for grasp execution
-│   ├── sam3.py               #   SAM3 detection + segmentation
-│   └── gdino.py              #   GroundingDINO object detection
-│
-├── detection/                # Failure detection and GT segmentation
-│   ├── signals.py            #   Action-based signal detector (EE heuristics)
-│   ├── recovery.py           #   Recovery action generation
-│   ├── gt_detector.py        #   GT object-level failure detection from sim state
-│   └── gt_segmentation.py    #   GT segmentation providers per simulator
-│
-├── failure_handlers/         # Unified failure handler abstraction
-│   ├── base.py               #   FailureHandler ABC + HandlerResult
-│   ├── vlm.py                #   VLM-based failure detection + action selection
-│   ├── gt.py                 #   GT handler (thin wrapper)
-│   └── signal.py             #   Signal handler (thin wrapper)
-│
-├── benchmarks/               # External benchmark support
-│   ├── libero_gt.py          #   LIBERO ground-truth state exporter
-│   ├── robocasa_gt.py        #   RoboCasa ground-truth state exporter
-│   ├── vlabench_gt.py        #   VLABench ground-truth state exporter
-│   └── libero_specs.py       #   LIBERO-Plus / LIBERO-PRO benchmark specs
+├── protocols/                # Pluggable eval-client / VLA transports
+│   ├── base.py               #   Frontend / Backend interfaces (canonical schema)
+│   ├── openpi_ws.py          #   OpenPI WebSocket (pi0 / pi05) — native
+│   ├── gr00t_zmq.py          #   GR00T ZMQ schema translation
+│   ├── openvla_rest.py       #   OpenVLA REST (POST /act)
+│   ├── file_ipc.py           #   Shared-filesystem IPC (cross-machine)
+│   └── stub.py               #   In-process backend for --mode tool_chain
 │
 ├── strategies/               # Orchestration strategies
-│   ├── base.py               #   Base strategy + StrategyContext
+│   ├── base.py               #   Base strategy + SessionState
 │   ├── passthrough.py        #   No-op passthrough
 │   ├── subgoal_base.py       #   Shared base for subgoal strategies
 │   ├── subgoal.py            #   Subgoal decomposition (default)
 │   ├── next_goal.py          #   On-the-fly next-step prediction
-│   ├── tool_chain.py         #   VLM-driven grasp/place tool calls
-│   └── archive/              #   Archived exploration modes
-│       ├── rewrite.py        #     Single-shot VLM rewrite
-│       ├── adaptive.py       #     Adaptive compare-and-pick (TD-based)
-│       ├── image_edit.py     #     Image-edit helpers
-│       ├── scene_edit.py     #     Scene-edit-only
-│       └── subgoal_scene_edit.py  # Subgoal + scene edit
+│   ├── tool_chain.py         #   VLA-bypassed, VLM-driven tool calls
+│   └── archive/              #   Frozen variants (rewrite, adaptive, scene_edit)
 │
-├── metrics/                  # Pluggable metric framework (td, action_variance, etc.)
-└── diagnostics/              # Internal policy probing
+├── failure_handlers/         # Unified failure handler abstraction
+│   ├── base.py               #   FailureHandler ABC + HandlerResult
+│   ├── vlm.py                #   VLM check: subgoal status + next action
+│   ├── gt.py                 #   GT handler (thin wrapper)
+│   ├── gt_detector.py        #   GT object-level failures from sim state
+│   ├── signal.py             #   Signal handler (thin wrapper)
+│   ├── signal_detector.py    #   Action/EE signals (drops, stalls)
+│   └── instruction.py        #   Corrective instructions from a diagnosis
+│
+├── grasp/                    # Grasp-with-tool pipeline (bypasses the VLA)
+│   ├── tool.py               #   GraspToolExecutor state machine
+│   ├── client.py             #   HTTP client for the grasp server
+│   ├── server.py             #   GPU grasp / segmentation server (own env)
+│   ├── curobo_planner.py     #   Server-side cuRobo plan_cspace wrapper
+│   ├── camera.py             #   Camera intrinsics / extrinsics
+│   ├── ik.py                 #   Franka FK/IK for trajectory planning
+│   └── debug.py              #   Debug visualization
+│
+├── place/                    # Place-with-tool pipeline (mirrors grasp/)
+│   ├── tool.py               #   PlaceToolExecutor state machine
+│   ├── destination.py        #   Destination grounding (language → pose)
+│   ├── client.py             #   HTTP client (reuses grasp-server endpoints)
+│   ├── mock.py               #   Canned success chunks for CI
+│   └── debug.py              #   Debug visualization
+│
+├── perception/               # Detection / segmentation / pointing clients
+│   ├── gdino.py              #   GroundingDINO open-vocab detection
+│   ├── sam2.py               #   SAM2 point-prompt segmentation
+│   ├── sam3.py               #   SAM3 detection + segmentation in one pass
+│   ├── molmo.py              #   Molmo2 pointing client
+│   └── gt_segmentation.py    #   GT segmentation providers per simulator
+│
+├── motion/                   # Motion planning for tool trajectories
+│   ├── planner.py            #   MotionPlanner protocol + linear interp
+│   └── curobo_client.py      #   cuRobo via grasp server /plan_motion
+│
+├── signals/                  # Instruction-quality metrics (registry-driven)
+│   ├── base.py               #   Metric ABC (registry.py resolves names)
+│   ├── td.py                 #   Trajectory Disagreement (core metric)
+│   ├── action_variance.py    #   Action-chunk variance
+│   ├── vlm_entropy.py        #   VLM interpretation entropy
+│   ├── linguistic.py         #   Text-only vagueness score
+│   ├── policy_prober.py      #   Repeated VLA probing behind the metrics
+│   └── internal_prober.py    #   Model-internal activation probing
+│
+├── gt_metrics/               # Passive ground-truth evaluation metrics
+│   ├── manager.py            #   Runs detectors per step
+│   ├── detectors.py          #   Individual passive detectors
+│   ├── events.py             #   GTMetricEvent record + serialization
+│   └── target_resolver.py    #   VLM grasp-target alias resolution
+│
+├── aux_benchmarks/           # External benchmark GT exporters + specs
+│   ├── libero_gt.py          #   LIBERO ground-truth state exporter
+│   ├── robocasa_gt.py        #   RoboCasa ground-truth state exporter
+│   ├── vlabench_gt.py        #   VLABench ground-truth state exporter
+│   ├── libero_specs.py       #   LIBERO-Plus / LIBERO-PRO benchmark specs
+│   └── robocerebra.py        #   RoboCerebra task loader (LIBERO-based)
+│
+├── utils/                    # Codec, converters, offline helpers
+│   ├── codec.py              #   msgpack-numpy protocol (openpi compatible)
+│   ├── video_annotator.py    #   Annotated video writer
+│   ├── trajectory_collector.py  # DAgger-style data collection
+│   ├── lerobot_converter.py  #   Convert trajectories to LeRobot v3
+│   └── molmo2_hf_server.py   #   Molmo2 HTTP server (separate env)
+│
+├── vlm/                      # VLM backend clients (OpenAI-compatible)
+├── viz/                      # Shared gripper / post-move overlay primitives
+└── diagnostics/              # Passive task-level failure logging
 ```
 
 ### Robolab-Side Components
