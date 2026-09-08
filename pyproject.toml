@@ -19,6 +19,9 @@ dependencies = [
     "openai>=1.0",
     "opencv-python-headless>=4.8",
     "pillow>=10.0",
+    # utils/video_annotator.py imports imageio at module scope and
+    # writes mp4 through the ffmpeg plugin (codec="libx264").
+    "imageio[ffmpeg]>=2.30",
     "json-numpy>=2.0,<2.1",
     "pyyaml>=6.0",
     "pyzmq>=25.0",

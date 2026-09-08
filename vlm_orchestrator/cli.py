@@ -1002,7 +1002,7 @@ def _build_strategy(args):
             check_interval=args.check_interval,
             template_name=getattr(args, "next_goal_template", "v1_freeform"),
             task_type=getattr(args, "next_goal_task_type", None),
-            max_history_images=getattr(args, "next_goal_max_history", 5),
+            max_history_images=getattr(args, "next_goal_max_history", 0),
             vla_capabilities=getattr(args, "vla_capabilities", None),
         )
         return NextGoalStrategy(ctx, config)
